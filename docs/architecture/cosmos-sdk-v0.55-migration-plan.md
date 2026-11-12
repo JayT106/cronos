@@ -53,7 +53,7 @@ Ethermint carries most of the EVM-specific breakage. Start it once its pending P
   - Migrations: `Migrate3to4` (evm, feemarket) needs the subspace. evm `v5`/`v6` migrations import `migrations/v0/types` and `v4/types`. Drop `migrations/v0` and `v4` only together with evm 3→4, 4→5 and 5→6, i.e. only if every live chain has evm ≥ 6 and feemarket ≥ 4 (§6). Today's versions: evm 8, feemarket 4.
 - **SIGN_MODE_TEXTUAL removal** (cosmos/cosmos-sdk#26456; done in crypto-org-chain/ethermint#1146). `rpc/backend/sign_tx.go` (`eth_sign`, `eth_signTypedData`) and `x/evm/types/msg.go` passed `SignMode_SIGN_MODE_TEXTUAL` to `Keyring.SignByAddress` for raw signing; they now pass `SIGN_MODE_DIRECT`. Textual wiring is gone from `cmd/ethermintd/root.go` and `evmd/app.go`.
   - Local keys: unchanged. The keyring ignores the mode and signs the raw bytes.
-  - Ledger keys: these three now fail with `ErrInvalidSignMode`. On v0.54, TEXTUAL was the only Ledger mode that signed raw bytes (`priv.Sign`); v0.55 keeps only `LEGACY_AMINO_JSON`, which needs an amino-JSON sign doc, not a hash.
+  - Ledger keys: these three now fail with `ErrInvalidSignMode`, since v0.55 keeps only the `LEGACY_AMINO_JSON` Ledger mode. On v0.54 they asked the device for textual mode (`priv.Sign`, P2 = 1), which expects a CBOR textual sign doc, so passing a 32-byte hash most likely failed on a real device already (from code reading, not tested on hardware).
   - EVM wallets (MetaMask, ethers) sign client-side and EIP-712 Cosmos txs use amino-JSON, so neither is affected.
 - **Consensus-key rotation.** v0.55 lets the consensus address → validator mapping change. Ethermint assumes it is fixed:
   - `x/evm/keeper/utils.go` `GetCoinbaseAddress` calls `GetValidatorByConsAddr(header.ProposerAddress)` and errors if not found. It runs on the EVM tx path.
@@ -287,6 +287,7 @@ The mainnet module-version map also lists removed modules (`capability`, `feeibc
 - **`historical_entries = 0`** (§4 step 4): `q staking historical-info` returns "not found" for every height after the upgrade.
 - **`SIGN_MODE_TEXTUAL` gone** (§3.1). Put these in the release notes:
   - After the upgrade, the chain rejects Cosmos txs signed with textual mode. That only affects wallets or Ledger setups that chose textual for Cronos Cosmos txs; amino-JSON (Ledger) and DIRECT keep working. Old textual txs still decode in historical queries.
+  - Ledger users lose textual's readable on-device screens: v0.54's CLI sent `--sign-mode textual` Ledger txs to the device in textual mode; v0.55 signs Ledger txs with amino-JSON only, which was already the Ledger default.
   - `--sign-mode textual` on the CLI now signs with the default mode, without an error.
   - Node-keyring `eth_sign`, `eth_signTypedData` and `MsgEthereumTx.Sign` fail for Ledger keys (§2). EVM wallet txs are unaffected.
 - **Mempool config:** don't set `mempool.seen_cache_size` or `check_tx_retry_delay` to 0 (crashes at startup without cometbft#72, §1). Alert when the node's `reaped_txs` metric stays flat while the pool is non-empty.
