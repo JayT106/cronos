@@ -51,7 +51,10 @@ Ethermint carries most of the EVM-specific breakage. Start it once its pending P
   - `x/feemarket/keeper`: same pattern (`keeper.go:41,49,60`, `params.go:32`).
   - Remove the `ss` fields, constructor args and legacy fallbacks. Decide what `GetParams` does when the key is missing (return defaults or panic) and add a test. On a live chain the key always exists once the v4 migration ran.
   - Migrations: `Migrate3to4` (evm, feemarket) needs the subspace. evm `v5`/`v6` migrations import `migrations/v0/types` and `v4/types`. Drop `migrations/v0` and `v4` only together with evm 3→4, 4→5 and 5→6, i.e. only if every live chain has evm ≥ 6 and feemarket ≥ 4 (§6). Today's versions: evm 8, feemarket 4.
-- **SIGN_MODE_TEXTUAL removal.** `rpc/backend/sign_tx.go` (`eth_sign`, `eth_signTypedData`) and `x/evm/types/msg.go` pass `SignMode_SIGN_MODE_TEXTUAL` to `Keyring.SignByAddress` for raw signing. The enum value is gone. Switch to `SIGN_MODE_DIRECT` (the mode is ignored for local keys; check Ledger behavior). Remove textual wiring from `cmd/ethermintd/root.go` and `evmd/app.go`.
+- **SIGN_MODE_TEXTUAL removal** (cosmos/cosmos-sdk#26456; done in crypto-org-chain/ethermint#1146). `rpc/backend/sign_tx.go` (`eth_sign`, `eth_signTypedData`) and `x/evm/types/msg.go` passed `SignMode_SIGN_MODE_TEXTUAL` to `Keyring.SignByAddress` for raw signing; they now pass `SIGN_MODE_DIRECT`. Textual wiring is gone from `cmd/ethermintd/root.go` and `evmd/app.go`.
+  - Local keys: unchanged. The keyring ignores the mode and signs the raw bytes.
+  - Ledger keys: these three now fail with `ErrInvalidSignMode`. On v0.54, TEXTUAL was the only Ledger mode that signed raw bytes (`priv.Sign`); v0.55 keeps only `LEGACY_AMINO_JSON`, which needs an amino-JSON sign doc, not a hash.
+  - EVM wallets (MetaMask, ethers) sign client-side and EIP-712 Cosmos txs use amino-JSON, so neither is affected.
 - **Consensus-key rotation.** v0.55 lets the consensus address → validator mapping change. Ethermint assumes it is fixed:
   - `x/evm/keeper/utils.go` `GetCoinbaseAddress` calls `GetValidatorByConsAddr(header.ProposerAddress)` and errors if not found. It runs on the EVM tx path.
   - Failing block: a rotation tx at height h emits the CometBFT validator update in EndBlock(h), so the **new** key can propose block h+2. The SDK swaps `ValidatorByConsAddr` only in EndBlock(h+2) (`ApplyConsKeyRotations`), after h+2's txs run. If the rotating validator proposes h+2, the new address isn't indexed yet and every EVM tx in that block fails.
@@ -71,7 +74,7 @@ Ethermint carries most of the EVM-specific breakage. Start it once its pending P
 | `x/params` removed | `app/app.go`: imports (L142–146), `paramsclient.ProposalHandler` (L197), `params` store key + `transient_params` tkey (L244, L261), `ParamsKeeper` + `initParamsKeeper`, `GetSubspace`, subspaces passed to ethermint keepers (`feeMarketS`/`evmS`, L786–801) and `x/cronos` (L823), `paramproposal.RouterKey` legacy gov route (L828), params in begin/end/init-genesis orders. `app/sim_test.go` (L36 import, L237 store-key compare). `client/docs/config.json` L111 (params swagger). |
 | Subspace args dropped from SDK constructors | `auth`, `bank`, `gov`, `mint`, `slashing`, `distr`, `staking` `NewAppModule` (L908–925, L1097). `crisis.NewAppModule(&keeper, skipGenesisInvariants)` also lost its subspace. |
 | Cronos's own legacy migration | `x/cronos`: `legacySubspace`, `Migrate1to2` (`migrations/v2`), `exported.Subspace`, `ParamSetPairs` in `types/params.go`. Drop; keep `ConsensusVersion` as is. |
-| `SIGN_MODE_TEXTUAL` removed | `app/app.go` L677–692. `cmd/cronosd/cmd/root.go` L106–125: delete the whole `if !initClientCtx.Offline {…}` block and the now-unused `slices`, `txmodule`, `signing` imports. |
+| `SIGN_MODE_TEXTUAL` removed | `app/app.go` L677–692. `cmd/cronosd/cmd/root.go` L106–125: delete the whole `if !initClientCtx.Offline {…}` block and the now-unused `slices`, `txmodule`, `signing` imports. Delete `integration_tests/test_basic.py::test_textual`: on v0.55 the CLI maps `--sign-mode textual` to the default mode without an error, so the test would still pass and prove nothing. |
 | `x/protocolpool` removed | Not wired in Cronos. Nothing to do. |
 | `genutil.ExportGenesisFileWithTime` signature | Not used in Cronos. |
 
@@ -282,6 +285,10 @@ The mainnet module-version map also lists removed modules (`capability`, `feeibc
   - validators then drop the X25519 identity.
 - **Block selection** now counts the ante-reported `gasWanted` (§3.2), so block contents can differ for txs whose ante gas differs from their declared limit.
 - **`historical_entries = 0`** (§4 step 4): `q staking historical-info` returns "not found" for every height after the upgrade.
+- **`SIGN_MODE_TEXTUAL` gone** (§3.1). Put these in the release notes:
+  - After the upgrade, the chain rejects Cosmos txs signed with textual mode. That only affects wallets or Ledger setups that chose textual for Cronos Cosmos txs; amino-JSON (Ledger) and DIRECT keep working. Old textual txs still decode in historical queries.
+  - `--sign-mode textual` on the CLI now signs with the default mode, without an error.
+  - Node-keyring `eth_sign`, `eth_signTypedData` and `MsgEthereumTx.Sign` fail for Ledger keys (§2). EVM wallet txs are unaffected.
 - **Mempool config:** don't set `mempool.seen_cache_size` or `check_tx_retry_delay` to 0 (crashes at startup without cometbft#72, §1). Alert when the node's `reaped_txs` metric stays flat while the pool is non-empty.
 - **Go 1.26.10** (fork; upstream v0.55.0 needs 1.26.5):
   - `go.mod`, `gomod2nix.toml`;
@@ -317,6 +324,7 @@ The mainnet module-version map also lists removed modules (`capability`, `feeibc
     - `q staking historical-info` returns not found;
     - the evm/e2ee module versions;
   - `test_app_mempool.py` for the CheckTx error code change;
+  - remove `test_basic.py::test_textual` (§3.1); keep EIP-712 and amino-JSON signing covered;
   - a key rotation with EVM txs around the apply height;
   - `x/e2ee` hybrid rollout: validators register hybrid keys while the blocklist stays X25519, then the blocklist switches to hybrid with `encrypt-to-validators`.
 - Upgrade package (`integration_tests/configs/upgrade-test-package.nix`): add a `released1_8` entry and rename `current` from `"v1.8"` to `"v1.9"`.
